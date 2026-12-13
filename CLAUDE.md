@@ -11,7 +11,7 @@
 - 단일 `index.html` (Vanilla JS)
 - Tailwind CSS CDN + Pretendard
 - MediaPipe Face Mesh (468 landmarks, refineLandmarks=true)
-- MediaPipe Camera Utils + getUserMedia
+- getUserMedia + requestAnimationFrame 프레임 루프 (Face Mesh `@0.4.1633559619` 버전 고정)
 
 ## 핵심 데이터 구조
 - `L{}`: Face Mesh 핵심 landmark 인덱스 (입꼬리/입술 위아래/눈 4개점/눈썹)

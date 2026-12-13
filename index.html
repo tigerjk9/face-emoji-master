@@ -11,8 +11,7 @@
 
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
 <script src="https://cdn.tailwindcss.com"></script>
-<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
-<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619/face_mesh.js" crossorigin="anonymous"></script>
 
 <style>
   * { -webkit-font-smoothing: antialiased; }
@@ -50,6 +49,9 @@
 
   /* Webcam mirror */
   #webcam, #overlay { transform: scaleX(-1); -webkit-transform: scaleX(-1); }
+
+  .no-face { max-width: 100%; padding: 8px 14px; border-radius: 16px; background: rgba(0,0,0,0.72); border: 1px solid rgba(255,255,255,0.15);
+    color: #fff; font-size: .875rem; font-weight: 700; text-align: center; line-height: 1.4; }
 
   /* Score bar */
   .score-track { background: rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.1); }
@@ -104,9 +106,18 @@
 
   <!-- ═══ LOADING ═══ -->
   <section id="loading-screen" class="hidden glass rounded-3xl p-12 text-center max-w-xl mx-auto">
-    <div class="inline-block w-16 h-16 border-4 border-stone-600 border-t-rose-400 rounded-full animate-spin"></div>
-    <p class="mt-6 text-lg text-stone-300">카메라와 AI 모델을 준비 중입니다…</p>
-    <p id="loading-detail" class="mt-2 text-sm text-stone-500">잠시만 기다려 주세요</p>
+    <div id="loading-busy">
+      <div class="inline-block w-16 h-16 border-4 border-stone-600 border-t-rose-400 rounded-full animate-spin"></div>
+      <p class="mt-6 text-lg text-stone-300">카메라와 AI 모델을 준비 중입니다…</p>
+      <p id="loading-detail" class="mt-2 text-sm text-stone-500" aria-live="polite">잠시만 기다려 주세요</p>
+    </div>
+    <div id="load-error" class="hidden" role="alert">
+      <p id="error-title" class="text-xl font-bold text-rose-200"></p>
+      <p id="error-detail" class="mt-3 text-sm md:text-base text-stone-300 leading-relaxed"></p>
+      <button id="error-retry-btn" class="cta mt-6 bg-gradient-to-r from-rose-500 to-orange-500 text-white font-bold px-7 py-3.5 rounded-2xl shadow-lg">
+        🔄 다시 시도
+      </button>
+    </div>
   </section>
 
   <!-- ═══ GAME SCREEN ═══ -->
@@ -141,6 +152,9 @@
               <p id="flash-comment" class="mt-3 text-stone-300 text-base md:text-lg"></p>
             </div>
           </div>
+
+          <!-- No-face hint -->
+          <div id="no-face-hint" aria-live="polite" class="absolute inset-x-3 bottom-3 z-10 flex justify-center pointer-events-none"></div>
         </div>
       </div>
 
@@ -239,7 +253,10 @@ const L = {
   noseTip: 1, chin: 152, foreheadTop: 10
 };
 
-const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+// Landmarks are normalized (x ÷ width, y ÷ height). Scale x by (video aspect ÷ 16:9) so every
+// camera ratio measures like the 16:9 video the thresholds below were tuned on (16:9 → ×1, unchanged).
+let ASPECT = 16 / 9;
+const dist = (a, b) => Math.hypot((a.x - b.x) * (ASPECT / (16 / 9)), a.y - b.y);
 
 // EAR (Eye Aspect Ratio) — typical open ≈ 0.30, closed < 0.18
 const ear = (lm, top, bot, inn, outn) => {
@@ -314,7 +331,12 @@ let state = {
   liveScore: 0,
   roundEndsAt: 0,
   faceMesh: null,
-  camera: null,
+  stream: null,
+  initPromise: null,
+  busy: false,
+  pumping: false,
+  onFirstResult: null,
+  noFaceSince: 0,
   videoEl: null,
   canvasEl: null,
   ctx: null,
@@ -335,19 +357,44 @@ const showScreen = (name) => {
   screens[name].classList.remove("hidden");
 };
 
-// ─── Init MediaPipe ───
-const initMediaPipe = async () => {
-  $("loading-detail").textContent = "AI 모델 다운로드 중…";
-  state.faceMesh = new FaceMesh({
-    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`
-  });
-  state.faceMesh.setOptions({
-    maxNumFaces: 1,
-    refineLandmarks: true,
-    minDetectionConfidence: 0.5,
-    minTrackingConfidence: 0.5
-  });
-  state.faceMesh.onResults(handleResults);
+// ─── Init camera + MediaPipe (one attempt at a time) ───
+const FACE_MESH_CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619";
+const MODEL_TIMEOUT_MS = 30000;
+
+const ERRORS = {
+  permission: ["카메라 권한이 필요해요 📷", "주소창 왼쪽의 🔒(또는 카메라) 아이콘을 눌러 카메라를 ‘허용’으로 바꾼 뒤 「다시 시도」를 눌러 주세요."],
+  nodevice: ["웹캠을 찾을 수 없어요 🔌", "웹캠이 컴퓨터에 잘 연결되어 있는지 확인한 뒤 「다시 시도」를 눌러 주세요."],
+  inuse: ["카메라를 다른 곳에서 쓰고 있어요 🎥", "Zoom·팀즈 같은 화상회의 앱이나 카메라를 쓰는 다른 탭을 닫은 뒤 「다시 시도」를 눌러 주세요."],
+  network: ["AI 모델을 불러오지 못했어요 🌐", "인터넷 연결을 확인해 주세요. 학교 네트워크라면 cdn.jsdelivr.net 접속이 막혀 있을 수 있어요. 선생님께 문의하거나 다른 네트워크에서 시도해 주세요."],
+  other: ["카메라를 켜지 못했어요 😢", "페이지를 새로고침하거나 크롬·엣지 브라우저에서 다시 시도해 주세요. (주소가 https로 시작하는지도 확인해 주세요)"]
+};
+const errorKind = (err) => {
+  if (err && err.kind) return err.kind;
+  const name = err && err.name;
+  if (name === "NotAllowedError" || name === "SecurityError") return "permission";
+  if (name === "NotFoundError" || name === "OverconstrainedError") return "nodevice";
+  if (name === "NotReadableError" || name === "AbortError") return "inuse";
+  return "other";
+};
+const networkError = (cause) => Object.assign(new Error("model load failed: " + (cause && cause.message || cause)), { kind: "network" });
+
+const setLoadingView = (errKind) => {
+  $("loading-busy").classList.toggle("hidden", !!errKind);
+  $("load-error").classList.toggle("hidden", !errKind);
+  if (errKind) [$("error-title").textContent, $("error-detail").textContent] = ERRORS[errKind];
+};
+
+const stopStream = () => {
+  if (state.stream) state.stream.getTracks().forEach(t => t.stop());
+  state.stream = null;
+};
+
+const syncVideoSize = () => {
+  const v = state.videoEl;
+  if (!v.videoWidth || !v.videoHeight) return;
+  ASPECT = v.videoWidth / v.videoHeight;
+  state.canvasEl.width = v.videoWidth;
+  state.canvasEl.height = v.videoHeight;
 };
 
 const initCamera = async () => {
@@ -355,29 +402,85 @@ const initCamera = async () => {
   state.videoEl = $("webcam");
   state.canvasEl = $("overlay");
   state.ctx = state.canvasEl.getContext("2d");
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
-      audio: false
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("getUserMedia unavailable");
+  state.stream = await navigator.mediaDevices.getUserMedia({
+    video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
+    audio: false
+  });
+  const v = state.videoEl;
+  v.srcObject = state.stream;
+  if (v.readyState < 1) await new Promise((res) => v.addEventListener("loadedmetadata", res, { once: true }));
+  await v.play().catch(() => {});
+  syncVideoSize();
+  v.onresize = syncVideoSize;
+};
+
+const withTimeout = (promise, ms) => new Promise((resolve, reject) => {
+  const t = setTimeout(() => reject(new Error("timeout")), ms);
+  promise.then(resolve, reject).finally(() => clearTimeout(t));
+});
+
+const initModel = async () => {
+  if (!state.faceMesh) {
+    state.faceMesh = new FaceMesh({ locateFile: (file) => `${FACE_MESH_CDN}/${file}` });
+    state.faceMesh.setOptions({
+      maxNumFaces: 1,
+      refineLandmarks: true,
+      minDetectionConfidence: 0.5,
+      minTrackingConfidence: 0.5
     });
-    state.videoEl.srcObject = stream;
-    await new Promise((res) => state.videoEl.onloadedmetadata = res);
-    state.canvasEl.width = state.videoEl.videoWidth;
-    state.canvasEl.height = state.videoEl.videoHeight;
-    state.camera = new Camera(state.videoEl, {
-      onFrame: async () => {
-        if (state.faceMesh) await state.faceMesh.send({ image: state.videoEl });
-      },
-      width: 1280,
-      height: 720
-    });
-    state.camera.start();
-    state.modelReady = true;
-  } catch (err) {
-    alert("카메라 접근에 실패했습니다. 권한을 허용해주세요.\n" + err.message);
-    showScreen("splash");
-    throw err;
+    state.faceMesh.onResults(handleResults);
   }
+  const fm = state.faceMesh;
+  $("loading-detail").textContent = "AI 모델 다운로드 중… (처음 한 번, 약 10초)";
+  state.busy = true;
+  try {
+    await withTimeout((async () => {
+      if (fm.initialize) await fm.initialize();
+      $("loading-detail").textContent = "얼굴 인식 준비 중…";
+      // warm-up: wait until the first result actually comes back
+      await new Promise((res, rej) => { state.onFirstResult = res; fm.send({ image: state.videoEl }).catch(rej); });
+    })(), MODEL_TIMEOUT_MS);
+  } catch (err) {
+    // A failed instance caches its failed downloads, so close it; the retry makes one fresh instance.
+    state.faceMesh = null;
+    try { fm.close(); } catch (_) {}
+    throw networkError(err);
+  } finally {
+    state.busy = false;
+    state.onFirstResult = null;
+  }
+  state.modelReady = true;
+};
+
+const ensureReady = () => {
+  if (state.modelReady && state.stream && state.stream.active) return Promise.resolve();
+  if (!state.initPromise) {
+    state.initPromise = (async () => {
+      try {
+        if (typeof FaceMesh === "undefined") throw networkError("face_mesh.js not loaded"); // CDN blocked
+        if (!state.stream || !state.stream.active) await initCamera();
+        if (!state.modelReady) await initModel();
+        if (!state.pumping) { state.pumping = true; requestAnimationFrame(pump); }
+      } catch (err) {
+        stopStream();
+        throw err;
+      }
+    })().finally(() => { state.initPromise = null; });
+  }
+  return state.initPromise;
+};
+
+// Frame loop: one send at a time, and only while the game needs live scores.
+const pump = () => {
+  requestAnimationFrame(pump);
+  if (state.busy || !state.modelReady || !state.faceMesh) return;
+  if (state.phase !== "ready" && state.phase !== "playing") return;
+  if (!state.videoEl || state.videoEl.readyState < 2) return;
+  state.busy = true;
+  state.faceMesh.send({ image: state.videoEl })
+    .catch((err) => console.error(err))
+    .finally(() => { state.busy = false; });
 };
 
 // ─── Drawing ───
@@ -404,12 +507,31 @@ const clearOverlay = () => {
 };
 
 // ─── Frame handler ───
+// "Face not visible" hint after 0.7s without a face (ready/playing only)
+const setNoFaceHint = (show) => {
+  const el = $("no-face-hint");
+  if (show === !!el.firstChild) return;
+  el.innerHTML = show
+    ? '<p class="no-face">얼굴이 안 보여요 🙈 조명을 밝게 하고 얼굴 전체가 화면에 들어오게 해 주세요</p>'
+    : "";
+};
+const hideNoFaceHint = () => { state.noFaceSince = 0; setNoFaceHint(false); };
+
 const handleResults = (results) => {
+  if (state.onFirstResult) state.onFirstResult();
+  const hasFace = !!(results.multiFaceLandmarks && results.multiFaceLandmarks.length);
+  if ((state.phase === "ready" || state.phase === "playing") && !hasFace) {
+    const now = performance.now();
+    if (!state.noFaceSince) state.noFaceSince = now;
+    if (now - state.noFaceSince >= 700) setNoFaceHint(true);
+  } else {
+    hideNoFaceHint();
+  }
   if (state.phase !== "playing") {
     clearOverlay();
     return;
   }
-  if (!results.multiFaceLandmarks || results.multiFaceLandmarks.length === 0) {
+  if (!hasFace) {
     state.liveScore = 0;
     updateScoreUI(0);
     clearOverlay();
@@ -461,10 +583,17 @@ const renderHistory = () => {
 };
 
 const startGame = async () => {
+  if (!["splash", "result", "error"].includes(state.phase)) return; // ignore double clicks
+  state.phase = "loading";
+  setLoadingView(null);
   showScreen("loading");
-  if (!state.modelReady) {
-    await initMediaPipe();
-    await initCamera();
+  try {
+    await ensureReady();
+  } catch (err) {
+    console.warn("init failed:", err);
+    state.phase = "error";
+    setLoadingView(errorKind(err));
+    return;
   }
   state.targets = pickTargets();
   state.history = [];
@@ -549,6 +678,7 @@ const commentForScore = (s) => {
 
 const finishRound = async () => {
   state.phase = "between";
+  hideNoFaceHint();
   const target = state.targets[state.round - 1];
   const finalScore = Math.round(state.bestThisRound);
   state.history.push({ emoji: target.emoji, name: target.name, score: finalScore });
@@ -577,6 +707,7 @@ const titleForTotal = (t) => {
 
 const showResult = () => {
   state.phase = "result";
+  hideNoFaceHint();
   const total = state.history.reduce((a, b) => a + b.score, 0);
   $("final-score").textContent = total;
   const t = titleForTotal(total);
@@ -593,14 +724,10 @@ const showResult = () => {
 };
 
 // ─── Wire up ───
-$("start-btn").addEventListener("click", () => startGame().catch(console.error));
-$("retry-btn").addEventListener("click", () => {
-  state.targets = pickTargets();
-  state.history = [];
-  state.round = 0;
-  showScreen("game");
-  getReady().then(nextRound);
-});
+const start = () => startGame().catch(console.error);
+$("start-btn").addEventListener("click", start);
+$("retry-btn").addEventListener("click", start);
+$("error-retry-btn").addEventListener("click", start);
 </script>
 </body>
 </html>
