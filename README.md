@@ -66,7 +66,7 @@
 | 분류 | 기술 |
 |------|------|
 | **AI 모델** | [MediaPipe Face Mesh](https://google.github.io/mediapipe/solutions/face_mesh.html) (468 landmarks, refineLandmarks=true) |
-| **카메라** | MediaPipe Camera Utils + getUserMedia |
+| **카메라** | getUserMedia + requestAnimationFrame 프레임 루프 |
 | **프론트엔드** | Vanilla JavaScript (단일 `index.html`) |
 | **스타일링** | Tailwind CSS (CDN) + 커스텀 글래스/오로라 |
 | **타이포그래피** | Pretendard |
