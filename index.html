@@ -11,7 +11,7 @@
 
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
 <script src="https://cdn.tailwindcss.com"></script>
-<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619/face_mesh.js" crossorigin="anonymous"></script>
+<!-- MediaPipe Face Mesh는 아래 스크립트가 CDN → vendor/ 순서로 불러옵니다 (학교망 CDN 차단 대비) -->
 
 <style>
   * { -webkit-font-smoothing: antialiased; }
@@ -253,17 +253,21 @@ const L = {
   noseTip: 1, chin: 152, foreheadTop: 10
 };
 
-// Landmarks are normalized (x ÷ width, y ÷ height). Scale x by (video aspect ÷ 16:9) so every
-// camera ratio measures like the 16:9 video the thresholds below were tuned on (16:9 → ×1, unchanged).
+// Landmarks are normalized (x ÷ width, y ÷ height). Scale x by width/height so distances keep the
+// face's true proportions on every camera ratio (16:9, 4:3, portrait …) and with a tilted head.
 let ASPECT = 16 / 9;
-const dist = (a, b) => Math.hypot((a.x - b.x) * (ASPECT / (16 / 9)), a.y - b.y);
+const dist = (a, b) => Math.hypot((a.x - b.x) * ASPECT, a.y - b.y);
 
-// EAR (Eye Aspect Ratio) — typical open ≈ 0.30, closed < 0.18
+// EAR (Eye Aspect Ratio), true proportions — neutral open ≈ 0.26, wide open ≈ 0.40+, closed < 0.10
 const ear = (lm, top, bot, inn, outn) => {
   const v = dist(lm[top], lm[bot]);
   const h = dist(lm[inn], lm[outn]);
   return h > 0 ? v / h : 0;
 };
+
+// Wink / eyes-closed thresholds were tuned on the old measure (x not scaled, 16:9 video), which reads
+// every EAR 16/9 too large. They keep that scale so those two rounds score exactly as before.
+const EAR_16_9 = 16 / 9;
 
 const faceWidth = lm => dist(lm[234], lm[454]);
 const faceHeight = lm => dist(lm[10], lm[152]);
@@ -287,18 +291,20 @@ const surpriseScore = (lm) => {
   const mouth = mouthOpenScore(lm);
   const eyeR = ear(lm, L.eyeR_top, L.eyeR_bot, L.eyeR_in, L.eyeR_out);
   const eyeL = ear(lm, L.eyeL_top, L.eyeL_bot, L.eyeL_in, L.eyeL_out);
+  // True EAR: a neutral face (≈ 0.26) gives 0 here, so opening only the mouth no longer scores
+  // (the old x-unscaled measure read ≈ 0.46 and saturated this term).
   const eyeOpen = norm((eyeR + eyeL) / 2, 0.28, 0.42);
-  // Need both elements
+  // Need both elements: 0 if either is 0, 1 only if both are 1
   return Math.sqrt(mouth * eyeOpen);
 };
 
 // Right wink = user closes one eye (mirrored video; eyes named from face's POV)
 const winkScore = (lm) => {
-  const eyeR = ear(lm, L.eyeR_top, L.eyeR_bot, L.eyeR_in, L.eyeR_out);
-  const eyeL = ear(lm, L.eyeL_top, L.eyeL_bot, L.eyeL_in, L.eyeL_out);
+  const eyeR = ear(lm, L.eyeR_top, L.eyeR_bot, L.eyeR_in, L.eyeR_out) * EAR_16_9;
+  const eyeL = ear(lm, L.eyeL_top, L.eyeL_bot, L.eyeL_in, L.eyeL_out) * EAR_16_9;
   const closedSide = Math.min(eyeR, eyeL);
   const openSide = Math.max(eyeR, eyeL);
-  // closed < 0.18, open > 0.27, gap > 0.10
+  // (16:9 scale) closed < 0.18, open > 0.27, gap > 0.10
   const closeMatch = 1 - norm(closedSide, 0.10, 0.22);
   const openMatch = norm(openSide, 0.22, 0.32);
   const gap = norm(openSide - closedSide, 0.06, 0.16);
@@ -308,7 +314,7 @@ const winkScore = (lm) => {
 const eyesClosedScore = (lm) => {
   const eyeR = ear(lm, L.eyeR_top, L.eyeR_bot, L.eyeR_in, L.eyeR_out);
   const eyeL = ear(lm, L.eyeL_top, L.eyeL_bot, L.eyeL_in, L.eyeL_out);
-  const avg = (eyeR + eyeL) / 2;
+  const avg = (eyeR + eyeL) / 2 * EAR_16_9;
   return 1 - norm(avg, 0.14, 0.26);
 };
 
@@ -358,8 +364,15 @@ const showScreen = (name) => {
 };
 
 // ─── Init camera + MediaPipe (one attempt at a time) ───
-const FACE_MESH_CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619";
+// Same pinned version from two places: the CDN first, then the copy served with this page
+// (vendor/, for school networks that block cdn.jsdelivr.net).
+const FACE_MESH_VERSION = "0.4.1633559619";
+const FACE_MESH_SOURCES = [
+  { name: "CDN", base: `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@${FACE_MESH_VERSION}` },
+  { name: "local", base: "vendor/mediapipe/face_mesh" }
+];
 const MODEL_TIMEOUT_MS = 30000;
+const SCRIPT_TIMEOUT_MS = 8000;
 
 const ERRORS = {
   permission: ["카메라 권한이 필요해요 📷", "주소창 왼쪽의 🔒(또는 카메라) 아이콘을 눌러 카메라를 ‘허용’으로 바꾼 뒤 「다시 시도」를 눌러 주세요."],
@@ -420,18 +433,47 @@ const withTimeout = (promise, ms) => new Promise((resolve, reject) => {
   promise.then(resolve, reject).finally(() => clearTimeout(t));
 });
 
-const initModel = async () => {
-  if (!state.faceMesh) {
-    state.faceMesh = new FaceMesh({ locateFile: (file) => `${FACE_MESH_CDN}/${file}` });
-    state.faceMesh.setOptions({
-      maxNumFaces: 1,
-      refineLandmarks: true,
-      minDetectionConfidence: 0.5,
-      minTrackingConfidence: 0.5
-    });
-    state.faceMesh.onResults(handleResults);
+// face_mesh.js: try each source in order. Resolves with the index of the source that loaded.
+const loadScript = (src) => new Promise((resolve, reject) => {
+  const s = document.createElement("script");
+  s.src = src;
+  s.crossOrigin = "anonymous";
+  const t = setTimeout(() => reject(new Error("timeout " + src)), SCRIPT_TIMEOUT_MS);
+  s.onload = () => { clearTimeout(t); resolve(); };
+  s.onerror = () => { clearTimeout(t); s.remove(); reject(new Error("load error " + src)); };
+  document.head.appendChild(s);
+});
+let faceMeshScript = null;
+const loadFaceMeshScript = () => {
+  if (!faceMeshScript) {
+    faceMeshScript = (async () => {
+      for (let i = 0; i < FACE_MESH_SOURCES.length; i++) {
+        try {
+          await loadScript(`${FACE_MESH_SOURCES[i].base}/face_mesh.js`);
+          if (typeof FaceMesh !== "undefined") return i;
+        } catch (err) {
+          if (i + 1 < FACE_MESH_SOURCES.length) console.info("[표정 대장] CDN에서 AI 모델 코드를 못 불러와 서버 사본(vendor/)으로 바꿉니다:", err.message);
+        }
+      }
+      throw networkError("face_mesh.js not loaded from any source");
+    })();
+    faceMeshScript.catch(() => { faceMeshScript = null; }); // let 「다시 시도」 try again
   }
-  const fm = state.faceMesh;
+  return faceMeshScript;
+};
+loadFaceMeshScript().catch(() => {}); // start early; errors surface when the game starts
+
+// One source's model files: init + warm-up. A failed instance is closed (it caches its failed downloads).
+const initModelFrom = async (source) => {
+  const fm = new FaceMesh({ locateFile: (file) => `${source.base}/${file}` });
+  fm.setOptions({
+    maxNumFaces: 1,
+    refineLandmarks: true,
+    minDetectionConfidence: 0.5,
+    minTrackingConfidence: 0.5
+  });
+  fm.onResults(handleResults);
+  state.faceMesh = fm;
   $("loading-detail").textContent = "AI 모델 다운로드 중… (처음 한 번, 약 10초)";
   state.busy = true;
   try {
@@ -442,15 +484,32 @@ const initModel = async () => {
       await new Promise((res, rej) => { state.onFirstResult = res; fm.send({ image: state.videoEl }).catch(rej); });
     })(), MODEL_TIMEOUT_MS);
   } catch (err) {
-    // A failed instance caches its failed downloads, so close it; the retry makes one fresh instance.
     state.faceMesh = null;
     try { fm.close(); } catch (_) {}
-    throw networkError(err);
+    throw err;
   } finally {
     state.busy = false;
     state.onFirstResult = null;
   }
-  state.modelReady = true;
+};
+
+// Start from the source face_mesh.js came from; if its model files fail (e.g. the CDN is
+// only partly blocked), fall back to the next source.
+const initModel = async () => {
+  const first = await loadFaceMeshScript();
+  let lastErr = null;
+  for (let i = first; i < FACE_MESH_SOURCES.length; i++) {
+    if (i > first) console.info("[표정 대장] CDN에서 AI 모델 파일을 못 받아 서버 사본(vendor/)으로 다시 시도합니다.");
+    try {
+      await initModelFrom(FACE_MESH_SOURCES[i]);
+      if (FACE_MESH_SOURCES[i].name !== "CDN") console.info("[표정 대장] AI 모델을 서버 사본(vendor/)에서 불러왔습니다.");
+      state.modelReady = true;
+      return;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw networkError(lastErr);
 };
 
 const ensureReady = () => {
@@ -458,7 +517,7 @@ const ensureReady = () => {
   if (!state.initPromise) {
     state.initPromise = (async () => {
       try {
-        if (typeof FaceMesh === "undefined") throw networkError("face_mesh.js not loaded"); // CDN blocked
+        await loadFaceMeshScript(); // CDN, then vendor/ copy; throws a network error if both fail
         if (!state.stream || !state.stream.active) await initCamera();
         if (!state.modelReady) await initModel();
         if (!state.pumping) { state.pumping = true; requestAnimationFrame(pump); }

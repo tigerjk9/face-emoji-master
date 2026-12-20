@@ -39,11 +39,11 @@
 |--------|------|----------|
 | 😀 | 활짝 웃기 | `mouth_width / face_width` 정규화 (0.42~0.58) |
 | 😮 | 입 쩍 벌리기 | `vertical_lip_distance / face_height` (0.04~0.18) |
-| 😱 | 깜짝 놀라기 | √(mouth_open × eye_open) — AND 조건 |
+| 😱 | 깜짝 놀라기 | √(mouth_open × eye_open) — AND 조건 (눈 EAR 0.28~0.42) |
 | 😉 | 한쪽 윙크 | ∛(closed × open × gap) — 비대칭 검출 |
 | 😴 | 눈 감고 자기 | 1 − EAR 평균 정규화 (0.14~0.26) |
 
-**EAR (Eye Aspect Ratio):** `vertical / horizontal` 눈 비율, 표준 ≈ 0.30 (열림) / < 0.18 (감김)
+**EAR (Eye Aspect Ratio):** `vertical / horizontal` 눈 비율. landmark x에 화면 가로/세로 비를 곱해 실제 비율로 계산 (무표정 ≈ 0.26, 크게 뜸 ≈ 0.40+). 윙크·눈 감기 임계값은 예전 16:9 척도(EAR × 16/9) 기준
 
 **스무딩:** `liveScore = liveScore * 0.5 + raw * 100 * 0.5` (50/50 EMA)로 깜빡임·미세 떨림 안정화
 
@@ -65,7 +65,7 @@
 
 | 분류 | 기술 |
 |------|------|
-| **AI 모델** | [MediaPipe Face Mesh](https://google.github.io/mediapipe/solutions/face_mesh.html) (468 landmarks, refineLandmarks=true) |
+| **AI 모델** | [MediaPipe Face Mesh](https://google.github.io/mediapipe/solutions/face_mesh.html) (468 landmarks, refineLandmarks=true) · CDN이 막히면 `vendor/mediapipe/` 사본 사용 |
 | **카메라** | getUserMedia + requestAnimationFrame 프레임 루프 |
 | **프론트엔드** | Vanilla JavaScript (단일 `index.html`) |
 | **스타일링** | Tailwind CSS (CDN) + 커스텀 글래스/오로라 |
