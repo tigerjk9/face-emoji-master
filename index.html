@@ -4,10 +4,16 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>표정 대장 챌린지 — Face Emoji Master</title>
+<meta name="description" content="웹캠 앞에서 이모지 표정을 따라하는 5라운드 챌린지! 얼굴 영상은 브라우저 밖으로 나가지 않아요." />
+<meta name="theme-color" content="#0a0613" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%98%80%3C/text%3E%3C/svg%3E" />
 
 <meta property="og:title" content="표정 대장 챌린지" />
 <meta property="og:description" content="웹캠 앞에서 이모지 표정을 따라하는 5라운드 챌린지!" />
 <meta property="og:type" content="website" />
+<meta property="og:url" content="https://face-emoji-master.vercel.app/" />
+<meta property="og:locale" content="ko_KR" />
+<meta name="twitter:card" content="summary" />
 
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
 <script src="https://cdn.tailwindcss.com"></script>
@@ -16,6 +22,8 @@
 <style>
   * { -webkit-font-smoothing: antialiased; }
   html, body { font-family: 'Pretendard', sans-serif; background: #0a0613; color: #f5f1e8; min-height: 100vh; overflow-x: hidden; }
+  /* 한국어는 어절 단위로 줄바꿈 (「보세」/「요!」처럼 끊기지 않게) */
+  body { word-break: keep-all; overflow-wrap: break-word; }
   .aurora { position: fixed; inset: 0; z-index: -1; overflow: hidden;
     background:
       radial-gradient(ellipse 80% 60% at 20% 0%, rgba(255,95,143,0.18), transparent 60%),
@@ -43,12 +51,26 @@
     transform: skewX(-20deg); transition: left .7s ease; }
   .cta:hover { transform: translateY(-2px); box-shadow: 0 12px 30px -8px rgba(255,180,84,0.5); }
   .cta:hover::after { left: 150%; }
+  .cta:focus-visible { outline: 3px solid #ffd86b; outline-offset: 3px; }
 
   .pill { display:inline-flex; align-items:center; gap:6px; font-size:.72rem; font-weight:700; letter-spacing:.04em;
     padding:6px 12px; border-radius:999px; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.1); color:#c5b8a3; }
 
   /* Webcam mirror */
   #webcam, #overlay { transform: scaleX(-1); -webkit-transform: scaleX(-1); }
+  /* 점 오버레이도 영상처럼 잘라 맞춤 (4:3·세로 카메라에서 점이 얼굴과 어긋나지 않게) */
+  #overlay { object-fit: cover; }
+
+  /* 모바일: 영상 위 목표 표정 칩 (스크롤 없이 보이게) */
+  .target-chip { background: rgba(0,0,0,0.66); border: 1px solid rgba(255,255,255,0.16); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+
+  /* 시작 화면 이모지 5개가 좁은 폰(320px)에서도 한 줄에 들어가게 */
+  @media (max-width: 639px) { #start-emojis { font-size: clamp(2rem, calc((100vw - 90px) / 6.6), 3rem); } }
+
+  /* ?debug=1 보정용 수치 패널 */
+  #debug-panel { position: fixed; left: 8px; bottom: 8px; z-index: 50; max-width: calc(100vw - 16px); overflow: hidden; margin: 0;
+    padding: 8px 10px; border-radius: 10px; background: rgba(0,0,0,0.82); border: 1px solid rgba(255,255,255,0.18);
+    color: #d6f5d6; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; pointer-events: none; }
 
   .no-face { max-width: 100%; padding: 8px 14px; border-radius: 16px; background: rgba(0,0,0,0.72); border: 1px solid rgba(255,255,255,0.15);
     color: #fff; font-size: .875rem; font-weight: 700; text-align: center; line-height: 1.4; }
@@ -75,6 +97,21 @@
 <body>
 
 <div class="aurora"></div>
+<!-- 화면 읽기 프로그램용 안내 (카운트다운·라운드 결과·최종 점수) -->
+<p id="sr-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+<pre id="debug-panel" class="hidden" aria-hidden="true"></pre>
+<!-- 탭을 떠났다 돌아왔을 때: 카메라를 껐다가 버튼으로 다시 켭니다 (작은 화면에서도 잘리지 않게 화면 전체에) -->
+<div id="pause-overlay" class="fixed inset-0 z-40 hidden bg-black/80 backdrop-blur-sm items-center justify-center text-center p-5"
+     role="dialog" aria-modal="true" aria-labelledby="pause-title" aria-describedby="pause-detail">
+  <div class="glass rounded-3xl p-6 md:p-8 max-w-md w-full">
+    <p id="pause-title" class="text-3xl md:text-4xl font-black text-white">잠깐 멈췄어요 ⏸</p>
+    <p id="pause-detail" class="mt-3 text-base md:text-lg text-stone-200 leading-relaxed">다른 화면을 보는 동안 카메라를 껐어요.</p>
+    <button id="resume-btn" class="cta mt-6 bg-gradient-to-r from-rose-500 to-orange-500 text-white font-bold text-lg px-7 py-3.5 rounded-2xl shadow-lg">
+      ▶ 카메라 켜고 이어서 하기
+    </button>
+    <p id="pause-status" class="mt-4 text-sm md:text-base text-amber-200 leading-relaxed min-h-[1.25rem]" role="status"></p>
+  </div>
+</div>
 
 <div class="container mx-auto px-4 py-8 md:py-12 max-w-5xl relative z-10">
 
@@ -88,8 +125,12 @@
   </header>
 
   <!-- ═══ START SCREEN ═══ -->
-  <section id="start-screen" class="glass rounded-3xl p-8 md:p-12 text-center max-w-2xl mx-auto">
-    <div class="text-7xl md:text-8xl mb-6">😀😮😱😘😴</div>
+  <section id="start-screen" class="glass rounded-3xl px-5 py-8 sm:p-8 md:p-12 text-center max-w-2xl mx-auto">
+    <!-- 실제 표정 목록(ALL_TARGETS)과 같은 순서 — 스크립트가 목록에서 다시 채웁니다 -->
+    <div id="start-emojis" class="flex flex-nowrap justify-center gap-1 sm:gap-3 sm:text-7xl md:text-8xl leading-none mb-6"
+         role="img" aria-label="활짝 웃기, 입 쩍 벌리기, 깜짝 놀라기, 한쪽 윙크, 눈 감고 자기">
+      <span aria-hidden="true">😀</span><span aria-hidden="true">😮</span><span aria-hidden="true">😱</span><span aria-hidden="true">😉</span><span aria-hidden="true">😴</span>
+    </div>
     <h2 class="text-2xl md:text-3xl font-bold mb-4">5라운드 표정 챌린지</h2>
     <ol class="text-left text-stone-300 space-y-2 mb-8 max-w-md mx-auto text-sm md:text-base">
       <li>1️⃣ 라운드마다 이모지 1개가 등장합니다</li>
@@ -101,22 +142,28 @@
     <button id="start-btn" class="cta bg-gradient-to-r from-rose-500 to-orange-500 text-white font-bold text-lg px-8 py-4 rounded-2xl shadow-lg">
       🎬 게임 시작
     </button>
-    <p class="mt-5 text-xs text-stone-500">💡 PC + 웹캠 권장 · 카메라 권한 허용 필요</p>
+    <p class="mt-5 text-sm text-stone-400">💡 PC + 웹캠 권장 · 카메라 권한 허용 필요</p>
   </section>
 
   <!-- ═══ LOADING ═══ -->
   <section id="loading-screen" class="hidden glass rounded-3xl p-12 text-center max-w-xl mx-auto">
     <div id="loading-busy">
-      <div class="inline-block w-16 h-16 border-4 border-stone-600 border-t-rose-400 rounded-full animate-spin"></div>
+      <div class="inline-block w-16 h-16 border-4 border-stone-600 border-t-rose-400 rounded-full animate-spin" aria-hidden="true"></div>
       <p class="mt-6 text-lg text-stone-300">카메라와 AI 모델을 준비 중입니다…</p>
-      <p id="loading-detail" class="mt-2 text-sm text-stone-500" aria-live="polite">잠시만 기다려 주세요</p>
+      <p id="loading-detail" class="mt-2 text-sm text-stone-400" role="status" aria-live="polite">잠시만 기다려 주세요</p>
+      <p id="loading-wait" class="mt-1 text-sm text-stone-400 min-h-[1.25rem]"></p>
     </div>
     <div id="load-error" class="hidden" role="alert">
       <p id="error-title" class="text-xl font-bold text-rose-200"></p>
       <p id="error-detail" class="mt-3 text-sm md:text-base text-stone-300 leading-relaxed"></p>
-      <button id="error-retry-btn" class="cta mt-6 bg-gradient-to-r from-rose-500 to-orange-500 text-white font-bold px-7 py-3.5 rounded-2xl shadow-lg">
-        🔄 다시 시도
-      </button>
+      <div class="mt-6 flex flex-wrap justify-center gap-3">
+        <button id="error-retry-btn" class="cta bg-gradient-to-r from-rose-500 to-orange-500 text-white font-bold px-7 py-3.5 rounded-2xl shadow-lg">
+          🔄 다시 시도
+        </button>
+        <button id="error-reload-btn" class="hidden cta bg-white/5 hover:bg-white/10 border border-white/10 text-stone-200 font-bold px-7 py-3.5 rounded-2xl">
+          🔃 새로고침
+        </button>
+      </div>
     </div>
   </section>
 
@@ -136,11 +183,20 @@
             <span>/ 5</span>
           </div>
 
+          <!-- 모바일·태블릿: 목표 표정을 영상 위에 (옆 패널이 아래로 밀려 스크롤해야 보이므로) -->
+          <div id="mobile-target" class="lg:hidden target-chip absolute top-2 right-2 flex items-center gap-2 rounded-2xl pl-2 pr-3 py-1" aria-hidden="true">
+            <span id="m-target-emoji" class="text-4xl sm:text-5xl leading-none">😀</span>
+            <span class="text-left leading-tight">
+              <span id="m-target-name" class="block text-sm sm:text-base font-bold text-white">활짝 웃기</span>
+              <span class="block text-xs sm:text-sm text-stone-300"><span id="m-remain">5</span>초 · <span id="m-score" class="font-bold text-rose-200">0</span>점</span>
+            </span>
+          </div>
+
           <!-- Get Ready -->
           <div id="get-ready" class="absolute inset-0 hidden bg-black/70 backdrop-blur-sm flex items-center justify-center text-center">
             <div>
               <p id="ready-text" class="text-7xl md:text-9xl font-black text-white pop-in">3</p>
-              <p class="mt-4 text-stone-300 text-sm md:text-base">준비하세요!</p>
+              <p id="ready-target" class="mt-4 text-stone-200 text-base md:text-lg">준비하세요!</p>
             </div>
           </div>
 
@@ -162,17 +218,17 @@
       <div class="lg:col-span-2 flex flex-col gap-4">
         <!-- Target emoji -->
         <div class="glass rounded-3xl p-6 text-center">
-          <p class="text-stone-400 text-sm mb-1">이 표정을 따라하세요</p>
-          <div id="target-emoji" class="text-7xl md:text-8xl my-2 pop-in">😀</div>
-          <p id="target-name" class="text-xl md:text-2xl font-bold gradient-text">활짝 웃기</p>
-          <p id="target-hint" class="mt-2 text-sm text-stone-400">양쪽 입꼬리를 최대한 올려보세요!</p>
+          <p class="text-stone-400 text-sm md:text-base mb-1">이 표정을 따라하세요</p>
+          <div id="target-emoji" class="text-7xl md:text-8xl my-2 pop-in" aria-hidden="true">😀</div>
+          <p id="target-name" class="text-2xl md:text-3xl font-bold gradient-text">활짝 웃기</p>
+          <p id="target-hint" class="mt-2 text-base md:text-lg lg:text-xl text-stone-200 leading-snug">양쪽 입꼬리를 최대한 올려보세요!</p>
         </div>
 
         <!-- Countdown ring + score -->
         <div class="glass rounded-3xl p-6">
           <div class="flex items-center gap-4">
             <div class="relative w-20 h-20 shrink-0">
-              <svg class="w-full h-full" viewBox="0 0 100 100">
+              <svg class="w-full h-full" viewBox="0 0 100 100" aria-hidden="true">
                 <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="8"/>
                 <circle id="countdown-ring" class="countdown-ring" cx="50" cy="50" r="44" fill="none"
                         stroke="url(#cd-grad)" stroke-width="8" stroke-linecap="round"
@@ -195,8 +251,8 @@
                 <div id="score-fill" class="score-fill h-full rounded-full" style="width:0%"></div>
               </div>
               <div class="flex justify-between mt-3">
-                <span class="text-xs text-stone-500">최고점</span>
-                <span id="best-score" class="text-xs font-bold text-amber-300">0</span>
+                <span class="text-sm text-stone-400">최고점</span>
+                <span id="best-score" class="text-sm font-bold text-amber-300">0</span>
               </div>
             </div>
           </div>
@@ -204,7 +260,7 @@
 
         <!-- Round summary -->
         <div class="glass rounded-3xl p-4">
-          <p class="text-xs text-stone-500 mb-2">진행 상황</p>
+          <p class="text-sm text-stone-400 mb-2">진행 상황</p>
           <div id="round-history" class="grid grid-cols-5 gap-2"></div>
         </div>
       </div>
@@ -212,7 +268,7 @@
   </section>
 
   <!-- ═══ RESULT SCREEN ═══ -->
-  <section id="result-screen" class="hidden glass rounded-3xl p-8 md:p-12 text-center max-w-2xl mx-auto">
+  <section id="result-screen" class="hidden glass rounded-3xl px-5 py-8 sm:p-8 md:p-12 text-center max-w-2xl mx-auto">
     <p class="pill mb-4">🎉 GAME CLEAR</p>
     <h2 class="text-3xl md:text-4xl font-black mb-2">최종 점수</h2>
     <p id="final-score" class="text-7xl md:text-8xl font-black gradient-text my-4 pop-in">0</p>
@@ -231,7 +287,7 @@
     </div>
   </section>
 
-  <footer class="text-center text-stone-500 text-sm mt-16 pb-8">
+  <footer class="text-center text-stone-400 text-sm mt-16 pb-8">
     <p>Made by <a href="https://litt.ly/dot_connector" target="_blank" rel="noopener" class="text-amber-300 hover:underline">김진관 (닷커넥터)</a></p>
     <p class="mt-1 text-xs">Powered by MediaPipe Face Mesh · No data leaves your browser</p>
   </footer>
@@ -329,25 +385,31 @@ const ALL_TARGETS = [
 
 // ─── State ───
 let state = {
-  phase: "splash",    // splash | loading | ready | playing | between | result
+  phase: "splash",    // splash | loading | ready | playing | between | result | error | paused | resuming
   round: 0,
   targets: [],
   history: [],
   bestThisRound: 0,
   liveScore: 0,
+  lastResultAt: 0,
   roundEndsAt: 0,
   faceMesh: null,
+  modelGen: 0,        // generation token: a model attempt abandoned after a timeout can't touch a newer one
+  modelSource: "",
   stream: null,
   initPromise: null,
   busy: false,
   pumping: false,
-  onFirstResult: null,
+  flowToken: 0,       // bumps when the game pauses: pending countdown/round/flash steps then stop
   noFaceSince: 0,
   videoEl: null,
   canvasEl: null,
   ctx: null,
   modelReady: false
 };
+
+// ?debug=1 — raw expression ratios for calibrating thresholds with real faces (off by default)
+const DEBUG = new URLSearchParams(location.search).get("debug") === "1";
 
 // ─── DOM ───
 const $ = (id) => document.getElementById(id);
@@ -363,6 +425,25 @@ const showScreen = (name) => {
   screens[name].classList.remove("hidden");
 };
 
+// Screen-reader announcements (countdown, round start, round results, final score)
+const announce = (text) => {
+  const el = $("sr-status");
+  el.textContent = "";
+  setTimeout(() => { el.textContent = text; }, 30); // re-set so the same text is read again
+};
+
+const toggleOverlay = (id, show) => {
+  const el = $(id);
+  el.classList.toggle("hidden", !show);
+  el.classList.toggle("flex", show);
+};
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+// Start-screen emoji row comes from the real target list, so the two can't drift apart.
+$("start-emojis").innerHTML = ALL_TARGETS.map(t => `<span aria-hidden="true">${t.emoji}</span>`).join("");
+$("start-emojis").setAttribute("aria-label", ALL_TARGETS.map(t => t.name).join(", "));
+
 // ─── Init camera + MediaPipe (one attempt at a time) ───
 // Same pinned version from two places: the CDN first, then the copy served with this page
 // (vendor/, for school networks that block cdn.jsdelivr.net).
@@ -375,12 +456,14 @@ const MODEL_TIMEOUT_MS = 30000;
 const SCRIPT_TIMEOUT_MS = 8000;
 
 const ERRORS = {
-  permission: ["카메라 권한이 필요해요 📷", "주소창 왼쪽의 🔒(또는 카메라) 아이콘을 눌러 카메라를 ‘허용’으로 바꾼 뒤 「다시 시도」를 눌러 주세요."],
-  nodevice: ["웹캠을 찾을 수 없어요 🔌", "웹캠이 컴퓨터에 잘 연결되어 있는지 확인한 뒤 「다시 시도」를 눌러 주세요."],
-  inuse: ["카메라를 다른 곳에서 쓰고 있어요 🎥", "Zoom·팀즈 같은 화상회의 앱이나 카메라를 쓰는 다른 탭을 닫은 뒤 「다시 시도」를 눌러 주세요."],
-  network: ["AI 모델을 불러오지 못했어요 🌐", "인터넷 연결을 확인해 주세요. 학교 네트워크라면 cdn.jsdelivr.net 접속이 막혀 있을 수 있어요. 선생님께 문의하거나 다른 네트워크에서 시도해 주세요."],
+  permission: ["카메라 권한이 필요해요 📷", "주소창 왼쪽의 🔒(또는 카메라) 아이콘을 눌러 카메라를 ‘허용’으로 바꾼 뒤 「다시 시도」⁠를 눌러 주세요."],
+  nodevice: ["웹캠을 찾을 수 없어요 🔌", "웹캠이 컴퓨터에 잘 연결되어 있는지 확인한 뒤 「다시 시도」⁠를 눌러 주세요."],
+  inuse: ["카메라를 다른 곳에서 쓰고 있어요 🎥", "Zoom·팀즈 같은 화상회의 앱이나 카메라를 쓰는 다른 탭을 닫은 뒤 「다시 시도」⁠를 눌러 주세요."],
+  script: ["AI 프로그램 파일을 불러오지 못했어요 🌐", "인터넷이 잠깐 끊겼거나 네트워크가 파일을 막았을 수 있어요. 「다시 시도」⁠를 누르고, 그래도 안 되면 「새로고침」⁠을 눌러 주세요."],
+  network: ["AI 모델을 불러오지 못했어요 🌐", "인터넷 연결을 확인한 뒤 「다시 시도」⁠를 눌러 주세요. 계속 안 되면 「새로고침」⁠을 누르거나, 학교 네트워크라면 선생님께 문의하거나 다른 네트워크에서 시도해 주세요."],
   other: ["카메라를 켜지 못했어요 😢", "페이지를 새로고침하거나 크롬·엣지 브라우저에서 다시 시도해 주세요. (주소가 https로 시작하는지도 확인해 주세요)"]
 };
+const RELOAD_HELPS = ["script", "network", "other"];
 const errorKind = (err) => {
   if (err && err.kind) return err.kind;
   const name = err && err.name;
@@ -391,15 +474,43 @@ const errorKind = (err) => {
 };
 const networkError = (cause) => Object.assign(new Error("model load failed: " + (cause && cause.message || cause)), { kind: "network" });
 
+// Loading text: the current step, plus how long it has taken once the wait gets long
+let loadingTicker = null;
+const setDetail = (text) => { $("loading-detail").textContent = text; };
+const stopLoadingTicker = () => { clearInterval(loadingTicker); loadingTicker = null; $("loading-wait").textContent = ""; };
+const startLoadingTicker = () => {
+  stopLoadingTicker();
+  const t0 = Date.now();
+  loadingTicker = setInterval(() => {
+    const s = Math.round((Date.now() - t0) / 1000);
+    $("loading-wait").textContent = s >= 8 ? `${s}초째 준비 중이에요 · 처음이거나 학교망이면 조금 더 걸릴 수 있어요` : "";
+  }, 1000);
+};
+
 const setLoadingView = (errKind) => {
   $("loading-busy").classList.toggle("hidden", !!errKind);
   $("load-error").classList.toggle("hidden", !errKind);
-  if (errKind) [$("error-title").textContent, $("error-detail").textContent] = ERRORS[errKind];
+  $("error-reload-btn").classList.toggle("hidden", !RELOAD_HELPS.includes(errKind));
+  if (errKind) {
+    stopLoadingTicker();
+    [$("error-title").textContent, $("error-detail").textContent] = ERRORS[errKind];
+    $("error-retry-btn").focus();
+  } else {
+    setDetail("잠시만 기다려 주세요");
+    startLoadingTicker();
+  }
 };
 
 const stopStream = () => {
   if (state.stream) state.stream.getTracks().forEach(t => t.stop());
   state.stream = null;
+};
+
+// Turn the camera off completely (light goes out); ensureReady() turns it back on.
+const releaseCamera = () => {
+  stopStream();
+  if (state.videoEl) state.videoEl.srcObject = null;
+  clearOverlay();
 };
 
 const syncVideoSize = () => {
@@ -411,7 +522,7 @@ const syncVideoSize = () => {
 };
 
 const initCamera = async () => {
-  $("loading-detail").textContent = "카메라 권한 요청 중…";
+  setDetail("카메라 권한 요청 중…");
   state.videoEl = $("webcam");
   state.canvasEl = $("overlay");
   state.ctx = state.canvasEl.getContext("2d");
@@ -452,19 +563,26 @@ const loadFaceMeshScript = () => {
           await loadScript(`${FACE_MESH_SOURCES[i].base}/face_mesh.js`);
           if (typeof FaceMesh !== "undefined") return i;
         } catch (err) {
-          if (i + 1 < FACE_MESH_SOURCES.length) console.info("[표정 대장] CDN에서 AI 모델 코드를 못 불러와 서버 사본(vendor/)으로 바꿉니다:", err.message);
+          if (i + 1 < FACE_MESH_SOURCES.length) {
+            console.info("[표정 대장] CDN에서 AI 모델 코드를 못 불러와 서버 사본(vendor/)으로 바꿉니다:", err.message);
+            setDetail("바깥 서버가 막혀 있어 이 사이트에 있는 사본으로 불러오는 중…");
+          }
         }
       }
-      throw networkError("face_mesh.js not loaded from any source");
+      throw Object.assign(new Error("face_mesh.js not loaded from any source"), { kind: "script" });
     })();
-    faceMeshScript.catch(() => { faceMeshScript = null; }); // let 「다시 시도」 try again
+    faceMeshScript.catch(() => { faceMeshScript = null; }); // 「다시 시도」 injects the script again
   }
   return faceMeshScript;
 };
 loadFaceMeshScript().catch(() => {}); // start early; errors surface when the game starts
 
 // One source's model files: init + warm-up. A failed instance is closed (it caches its failed downloads).
+// Each attempt gets a generation token: if it times out but its initialize() finishes later,
+// it must not write the loading text, send frames, or answer a newer attempt's warm-up.
 const initModelFrom = async (source) => {
+  const gen = ++state.modelGen;
+  const current = () => gen === state.modelGen;
   const fm = new FaceMesh({ locateFile: (file) => `${source.base}/${file}` });
   fm.setOptions({
     maxNumFaces: 1,
@@ -472,24 +590,30 @@ const initModelFrom = async (source) => {
     minDetectionConfidence: 0.5,
     minTrackingConfidence: 0.5
   });
-  fm.onResults(handleResults);
+  let firstResult = null;
+  fm.onResults((results) => {
+    if (!current() || state.faceMesh !== fm) return; // closed or replaced instance
+    if (firstResult) { const done = firstResult; firstResult = null; done(); }
+    handleResults(results);
+  });
   state.faceMesh = fm;
-  $("loading-detail").textContent = "AI 모델 다운로드 중… (처음 한 번, 약 10초)";
+  setDetail(source.name === "CDN" ? "AI 모델 다운로드 중… (처음 한 번, 약 10초)" : "서버 사본에서 AI 모델 받는 중… (처음 한 번, 약 10MB)");
   state.busy = true;
   try {
     await withTimeout((async () => {
       if (fm.initialize) await fm.initialize();
-      $("loading-detail").textContent = "얼굴 인식 준비 중…";
+      if (!current()) return; // abandoned after a timeout
+      setDetail("얼굴 인식 준비 중…");
       // warm-up: wait until the first result actually comes back
-      await new Promise((res, rej) => { state.onFirstResult = res; fm.send({ image: state.videoEl }).catch(rej); });
+      await new Promise((res, rej) => { firstResult = res; fm.send({ image: state.videoEl }).catch(rej); });
     })(), MODEL_TIMEOUT_MS);
   } catch (err) {
-    state.faceMesh = null;
+    if (current()) state.modelGen++; // retire this attempt's token
+    if (state.faceMesh === fm) state.faceMesh = null;
     try { fm.close(); } catch (_) {}
     throw err;
   } finally {
     state.busy = false;
-    state.onFirstResult = null;
   }
 };
 
@@ -503,6 +627,7 @@ const initModel = async () => {
     try {
       await initModelFrom(FACE_MESH_SOURCES[i]);
       if (FACE_MESH_SOURCES[i].name !== "CDN") console.info("[표정 대장] AI 모델을 서버 사본(vendor/)에서 불러왔습니다.");
+      state.modelSource = FACE_MESH_SOURCES[i].name;
       state.modelReady = true;
       return;
     } catch (err) {
@@ -517,12 +642,12 @@ const ensureReady = () => {
   if (!state.initPromise) {
     state.initPromise = (async () => {
       try {
-        await loadFaceMeshScript(); // CDN, then vendor/ copy; throws a network error if both fail
+        await loadFaceMeshScript(); // CDN, then vendor/ copy; throws a "script" error if both fail
         if (!state.stream || !state.stream.active) await initCamera();
         if (!state.modelReady) await initModel();
         if (!state.pumping) { state.pumping = true; requestAnimationFrame(pump); }
       } catch (err) {
-        stopStream();
+        releaseCamera();
         throw err;
       }
     })().finally(() => { state.initPromise = null; });
@@ -576,8 +701,11 @@ const setNoFaceHint = (show) => {
 };
 const hideNoFaceHint = () => { state.noFaceSince = 0; setNoFaceHint(false); };
 
+// When the face drops out for a moment, the live score fades out (half every 0.25s)
+// instead of snapping to 0. The round's best score is never touched by this.
+const FACE_LOST_HALF_LIFE_MS = 250;
+
 const handleResults = (results) => {
-  if (state.onFirstResult) state.onFirstResult();
   const hasFace = !!(results.multiFaceLandmarks && results.multiFaceLandmarks.length);
   if ((state.phase === "ready" || state.phase === "playing") && !hasFace) {
     const now = performance.now();
@@ -586,13 +714,18 @@ const handleResults = (results) => {
   } else {
     hideNoFaceHint();
   }
+  if (DEBUG) updateDebug(hasFace ? results.multiFaceLandmarks[0] : null);
   if (state.phase !== "playing") {
     clearOverlay();
     return;
   }
+  const now = performance.now();
+  const dt = state.lastResultAt ? Math.min(now - state.lastResultAt, 500) : 0;
+  state.lastResultAt = now;
   if (!hasFace) {
-    state.liveScore = 0;
-    updateScoreUI(0);
+    state.liveScore *= Math.pow(0.5, dt / FACE_LOST_HALF_LIFE_MS);
+    if (state.liveScore < 0.5) state.liveScore = 0;
+    updateScoreUI(state.liveScore);
     clearOverlay();
     return;
   }
@@ -606,9 +739,44 @@ const handleResults = (results) => {
   updateScoreUI(state.liveScore);
 };
 
+// ─── ?debug=1: the raw ratios each scorer reads (same formulas; thresholds unchanged) ───
+let debugShownAt = 0, debugFrames = 0, debugFpsAt = 0, debugFps = 0;
+const updateDebug = (lm) => {
+  const now = performance.now();
+  debugFrames++;
+  if (now - debugFpsAt >= 1000) { debugFps = debugFrames * 1000 / (now - debugFpsAt); debugFrames = 0; debugFpsAt = now; }
+  if (now - debugShownAt < 100) return; // ~10 updates a second is enough to read
+  debugShownAt = now;
+  const f = (v) => v.toFixed(3);
+  const lines = [`debug · ${state.phase} · 모델 ${state.modelSource || "-"} · 화면비 ${ASPECT.toFixed(2)} · ${Math.round(debugFps)}fps`];
+  if (!lm) {
+    lines.push("얼굴 없음");
+  } else {
+    const eR = ear(lm, L.eyeR_top, L.eyeR_bot, L.eyeR_in, L.eyeR_out);
+    const eL = ear(lm, L.eyeL_top, L.eyeL_bot, L.eyeL_in, L.eyeL_out);
+    lines.push(
+      `입너비/얼굴너비 ${f(dist(lm[L.lipL], lm[L.lipR]) / faceWidth(lm))}  웃기 0.42→0.58`,
+      `입벌림/얼굴높이 ${f(dist(lm[L.lipTop], lm[L.lipBot]) / faceHeight(lm))}  입 0.04→0.18`,
+      `EAR 오/왼 ${f(eR)} ${f(eL)}  놀람 눈 0.28→0.42`,
+      `EAR×16/9 오/왼 ${f(eR * EAR_16_9)} ${f(eL * EAR_16_9)}`,
+      `  감기 0.26→0.14 · 윙크 감은눈 0.22→0.10, 뜬눈 0.22→0.32, 차이 0.06→0.16`,
+      "원점수 " + ALL_TARGETS.map(t => `${t.emoji}${Math.round(t.scorer(lm) * 100)}`).join(" ")
+    );
+  }
+  if (state.phase === "playing") {
+    lines.push(`지금 ${state.targets[state.round - 1].name} · 실시간 ${Math.round(state.liveScore)} · 최고 ${Math.round(state.bestThisRound)}`);
+  }
+  $("debug-panel").textContent = lines.join("\n");
+};
+if (DEBUG) {
+  $("debug-panel").classList.remove("hidden");
+  $("debug-panel").textContent = "debug · 게임을 시작하면 표정 수치가 나와요";
+}
+
 const updateScoreUI = (s) => {
   const v = Math.round(s);
   $("live-score").textContent = v;
+  $("m-score").textContent = v;
   $("score-fill").style.width = `${Math.min(100, v)}%`;
   $("best-score").textContent = Math.round(state.bestThisRound);
 };
@@ -633,10 +801,10 @@ const renderHistory = () => {
     cell.className = "rounded-xl py-2 text-center text-xs font-bold transition " +
       (done ? "bg-emerald-400/15 border border-emerald-400/30 text-emerald-200" :
        isCurrent ? "bg-rose-400/15 border border-rose-400/40 text-rose-200 pulse" :
-       "bg-white/5 border border-white/10 text-stone-500");
+       "bg-white/5 border border-white/10 text-stone-400");
     cell.innerHTML = done
       ? `<div class="text-base">${done.emoji}</div><div>${done.score}</div>`
-      : `<div class="text-base opacity-50">${ALL_TARGETS[(i)] ? state.targets[i]?.emoji || "·" : "·"}</div><div>R${i+1}</div>`;
+      : `<div class="text-base opacity-50">${state.targets[i]?.emoji || "·"}</div><div>R${i+1}</div>`;
     grid.appendChild(cell);
   }
 };
@@ -654,74 +822,110 @@ const startGame = async () => {
     setLoadingView(errorKind(err));
     return;
   }
+  stopLoadingTicker();
   state.targets = pickTargets();
   state.history = [];
   state.round = 0;
+  toggleOverlay("pause-overlay", false);
   showScreen("game");
-  await getReady();
-  nextRound();
+  await playFromNextRound();
 };
 
-const getReady = () => new Promise((resolve) => {
+// 3-2-1 countdown, then the first round not yet played (also used after a pause).
+const playFromNextRound = async () => {
+  state.round = state.history.length;
+  if (state.round >= 5) { showResult(); return; }
   state.phase = "ready";
-  const ready = $("get-ready");
-  ready.classList.remove("hidden");
-  ready.classList.add("flex");
-  let n = 3;
-  $("ready-text").textContent = n;
-  const iv = setInterval(() => {
-    n--;
-    if (n <= 0) {
-      clearInterval(iv);
-      $("ready-text").textContent = "GO!";
-      setTimeout(() => {
-        ready.classList.add("hidden");
-        ready.classList.remove("flex");
-        resolve();
-      }, 500);
-    } else {
-      $("ready-text").textContent = n;
-      $("ready-text").classList.remove("pop-in");
-      void $("ready-text").offsetWidth;
-      $("ready-text").classList.add("pop-in");
-    }
-  }, 1000);
-});
+  renderHistory();
+  if (document.hidden) { leavePage(); return; } // became hidden while the camera was starting
+  if (await getReady()) nextRound();
+};
+
+const setReadyText = (text) => {
+  const el = $("ready-text");
+  el.textContent = text;
+  el.classList.remove("pop-in");
+  void el.offsetWidth;
+  el.classList.add("pop-in");
+};
+
+// Resolves true when the countdown finished, false if the game was paused meanwhile.
+const getReady = async () => {
+  const tok = state.flowToken;
+  state.phase = "ready";
+  const next = state.targets[state.round];
+  showTarget(state.round + 1);
+  $("ready-target").textContent = `준비하세요! 다음 표정은 ${next.emoji} ${next.name}`;
+  toggleOverlay("get-ready", true);
+  for (const n of [3, 2, 1]) {
+    setReadyText(n);
+    announce(n === 3 ? `라운드 ${state.round + 1}, ${next.name}. 준비하세요. 3` : String(n));
+    await sleep(1000);
+    if (tok !== state.flowToken) return false;
+  }
+  setReadyText("GO!");
+  announce("시작!");
+  await sleep(500);
+  if (tok !== state.flowToken) return false;
+  toggleOverlay("get-ready", false);
+  return true;
+};
+
+// Target panel + mobile chip; a full 5-second ring. Shown already during the 3-2-1 countdown
+// so the side panel never shows the previous (or a placeholder) expression.
+const showTarget = (roundNo) => {
+  const target = state.targets[roundNo - 1];
+  $("round-num").textContent = roundNo;
+  if ($("target-name").textContent !== target.name) {
+    $("target-emoji").textContent = target.emoji;
+    $("target-emoji").classList.remove("pop-in");
+    void $("target-emoji").offsetWidth;
+    $("target-emoji").classList.add("pop-in");
+  }
+  $("target-name").textContent = target.name;
+  $("target-hint").textContent = target.hint;
+  $("m-target-emoji").textContent = target.emoji;
+  $("m-target-name").textContent = target.name;
+  resetCountdownUI();
+};
+const resetCountdownUI = () => {
+  $("countdown-ring").style.strokeDashoffset = 0;
+  $("countdown-num").textContent = 5;
+  $("m-remain").textContent = 5;
+};
 
 const nextRound = () => {
   state.round++;
   if (state.round > 5) { showResult(); return; }
-  const target = state.targets[state.round - 1];
-  $("round-num").textContent = state.round;
-  $("target-emoji").textContent = target.emoji;
-  $("target-emoji").classList.remove("pop-in");
-  void $("target-emoji").offsetWidth;
-  $("target-emoji").classList.add("pop-in");
-  $("target-name").textContent = target.name;
-  $("target-hint").textContent = target.hint;
+  showTarget(state.round);
   state.bestThisRound = 0;
   state.liveScore = 0;
+  state.lastResultAt = 0;
   updateScoreUI(0);
   renderHistory();
   startCountdown(5);
 };
 
 const startCountdown = (seconds) => {
+  const tok = state.flowToken;
   state.phase = "playing";
   state.roundEndsAt = performance.now() + seconds * 1000;
   const ring = $("countdown-ring");
   const total = 276.46;
   const tick = () => {
+    if (tok !== state.flowToken) return; // paused: this round will be replayed
     const remain = (state.roundEndsAt - performance.now()) / 1000;
     if (remain <= 0) {
       ring.style.strokeDashoffset = total;
       $("countdown-num").textContent = 0;
+      $("m-remain").textContent = 0;
       finishRound();
       return;
     }
     const pct = remain / seconds;
     ring.style.strokeDashoffset = total * (1 - pct);
     $("countdown-num").textContent = Math.ceil(remain);
+    $("m-remain").textContent = Math.ceil(remain);
     requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
@@ -736,6 +940,7 @@ const commentForScore = (s) => {
 };
 
 const finishRound = async () => {
+  const tok = state.flowToken;
   state.phase = "between";
   hideNoFaceHint();
   const target = state.targets[state.round - 1];
@@ -745,12 +950,11 @@ const finishRound = async () => {
   $("flash-emoji").textContent = target.emoji;
   $("flash-score").textContent = finalScore;
   $("flash-comment").textContent = commentForScore(finalScore);
-  const flash = $("round-flash");
-  flash.classList.remove("hidden");
-  flash.classList.add("flex");
-  await new Promise(r => setTimeout(r, 1700));
-  flash.classList.add("hidden");
-  flash.classList.remove("flex");
+  announce(`라운드 ${state.round} 결과 ${finalScore}점. ${commentForScore(finalScore).replace(/^\S+\s/, "")}`);
+  toggleOverlay("round-flash", true);
+  await sleep(1700);
+  if (tok !== state.flowToken) return; // paused during the flash: resume picks up from the next round
+  toggleOverlay("round-flash", false);
   renderHistory();
   if (state.round >= 5) showResult();
   else nextRound();
@@ -767,6 +971,7 @@ const titleForTotal = (t) => {
 const showResult = () => {
   state.phase = "result";
   hideNoFaceHint();
+  toggleOverlay("pause-overlay", false);
   const total = state.history.reduce((a, b) => a + b.score, 0);
   $("final-score").textContent = total;
   const t = titleForTotal(total);
@@ -774,19 +979,86 @@ const showResult = () => {
   $("final-message").textContent = t.msg;
   const grid = $("round-result-grid");
   grid.innerHTML = state.history.map(h => `
-    <div class="rounded-xl py-3 px-1 text-center bg-white/5 border border-white/10">
-      <div class="text-2xl">${h.emoji}</div>
-      <div class="text-sm font-bold text-rose-300 mt-1">${h.score}</div>
+    <div class="rounded-xl py-3 px-1 text-center bg-white/5 border border-white/10" aria-label="${h.name} ${h.score}점">
+      <div class="text-2xl" aria-hidden="true">${h.emoji}</div>
+      <div class="text-sm font-bold text-rose-300 mt-1" aria-hidden="true">${h.score}</div>
     </div>
   `).join("");
   showScreen("result");
+  announce(`최종 점수 ${total}점. ${t.title.replace(/\s\S+$/, "")}. ${t.msg}`);
+  $("retry-btn").focus({ preventScroll: true });
 };
+
+// ─── Leaving the page (PRD: camera turns off when the page isn't in view) ───
+// Hidden tab or pagehide → the round stops and the camera is released (its light goes out).
+// Back on the page → a clear prompt; the button turns the camera on again and replays the
+// interrupted round (rounds already scored are kept).
+const pauseGame = () => {
+  if (!["ready", "playing", "between"].includes(state.phase)) return;
+  state.flowToken++;
+  toggleOverlay("get-ready", false);
+  toggleOverlay("round-flash", false);
+  hideNoFaceHint();
+  if (state.history.length >= 5) { showResult(); return; } // paused on the last round's flash
+  state.phase = "paused";
+  state.liveScore = 0;
+  state.bestThisRound = 0;
+  updateScoreUI(0);
+  showTarget(state.history.length + 1); // the round that will be replayed
+  renderHistory();
+  $("pause-detail").textContent = `다른 화면을 보는 동안 카메라를 껐어요. 돌아왔다면 버튼을 눌러 주세요. 라운드 ${state.history.length + 1}부터 다시 시작해요.`;
+  $("pause-status").textContent = "";
+  $("resume-btn").textContent = "▶ 카메라 켜고 이어서 하기";
+  toggleOverlay("pause-overlay", true);
+};
+
+const leavePage = () => {
+  // While the camera/model is still starting, let that finish; startGame/resumeGame check
+  // document.hidden right after and come back here.
+  if (state.phase === "loading" || state.phase === "resuming") return;
+  pauseGame();
+  releaseCamera();
+};
+
+const resumeGame = async () => {
+  if (state.phase !== "paused") return;
+  state.phase = "resuming";
+  const btn = $("resume-btn");
+  btn.disabled = true;
+  $("pause-status").textContent = "카메라를 다시 켜는 중…";
+  try {
+    await ensureReady();
+  } catch (err) {
+    console.warn("resume failed:", err);
+    state.phase = "paused";
+    const [title, detail] = ERRORS[errorKind(err)];
+    $("pause-status").textContent = `${title} ${detail}`;
+    btn.textContent = "🔄 다시 시도";
+    return;
+  } finally {
+    btn.disabled = false;
+  }
+  toggleOverlay("pause-overlay", false);
+  $("pause-status").textContent = "";
+  await playFromNextRound();
+};
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") { leavePage(); return; }
+  if (state.phase === "paused") {
+    announce("게임이 잠깐 멈춰 있어요. 「카메라 켜고 이어서 하기」를 누르면 다시 시작해요.");
+    $("resume-btn").focus({ preventScroll: true });
+  }
+});
+window.addEventListener("pagehide", leavePage);
 
 // ─── Wire up ───
 const start = () => startGame().catch(console.error);
 $("start-btn").addEventListener("click", start);
 $("retry-btn").addEventListener("click", start);
 $("error-retry-btn").addEventListener("click", start);
+$("error-reload-btn").addEventListener("click", () => location.reload());
+$("resume-btn").addEventListener("click", () => resumeGame().catch(console.error));
 </script>
 </body>
 </html>
